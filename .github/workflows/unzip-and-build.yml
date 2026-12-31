@@ -14,8 +14,34 @@ jobs:
 
       - name: Unzip project archive
         run: |
+          rm -rf extracted
           unzip -o tv-chart-btc-app.zip -d extracted
           ls -la extracted
+
+      - name: Fix MainAppScreen newline bug
+        working-directory: extracted/tv-chart-btc-app
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          import re
+
+          p = Path("app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt")
+          txt = p.read_text(encoding="utf-8")
+
+          # Fix broken literal newline inside Deep Link Text(...)
+          txt = re.sub(
+              r'"Deep Link format for Paper Trade App:\s*\r?\n\s*tvchart://open\?symbol=BTCUSD&tf=5"',
+              '"Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5"',
+              txt,
+          )
+          txt = txt.replace(
+              "Deep Link format for Paper Trade App:\ntvchart://",
+              "Deep Link format for Paper Trade App:\\ntvchart://",
+          )
+
+          p.write_text(txt, encoding="utf-8")
+          print("Patched MainAppScreen.kt")
+          EOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
