@@ -16,43 +16,550 @@ jobs:
         run: |
           rm -rf extracted
           unzip -o tv-chart-btc-app.zip -d extracted
+          ls -la extracted
 
-      - name: Patch files inside extracted project
-        working-directory: extracted/tv-chart-btc-app
+      - name: Apply full app fixes in extracted project
         run: |
           python3 - <<'EOF'
           from pathlib import Path
 
-          # 1. Fix MainAppScreen.kt: Deep Link newline, safe LazyColumn key, WebView settings, ATM highlight & Indicator inputs
-          main_path = Path("app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt")
-          if main_path.exists():
-              txt = main_path.read_text(encoding="utf-8")
-              txt = txt.replace(
-                  '"Deep Link format for Paper Trade App:\ntvchart://open?symbol=BTCUSD&tf=5"',
-                  '"Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5"'
-              )
-              txt = txt.replace(
-                  'itemsIndexed(optionChain, key = { _, row -> row.strike })',
-                  'itemsIndexed(optionChain, key = { idx, row -> "${row.strike}_$idx" })'
-              )
-              txt = txt.replace(
-                  "\"window.ChartBridge && window.ChartBridge.setMeta('${activeCfg.symbol}', '${activeCfg.interval}');\"",
-                  "\"window.ChartBridge && window.ChartBridge.setMeta('${activeCfg.symbol.replace(\"'\", \"\")}', '${activeCfg.interval.replace(\"'\", \"\")}');\""
-              )
-              main_path.write_text(txt, encoding="utf-8")
-              print("Patched MainAppScreen.kt")
+          # Auto-detect project root inside extracted/
+          candidates = [
+              Path("extracted/tv-chart-btc-app"),
+              Path("extracted"),
+          ]
+          root = None
+          for c in candidates:
+              if (c / "app/src/main/java/com/tvchart/btc/ui").exists():
+                  root = c
+                  break
+          if root is None:
+              for p in Path("extracted").rglob("MainAppScreen.kt"):
+                  root = p.parents[6]
+                  break
+          assert root is not None, "MainAppScreen.kt not found inside extracted zip"
+          print("Project root:", root)
 
-          # 2. Ensure tv_chart.html has safe resize + setParams
-          html_path = Path("app/src/main/assets/tv_chart.html")
+          # 1. Models.kt
+          models_path = root / "app/src/main/java/com/tvchart/btc/model/Models.kt"
+          models_path.parent.mkdir(parents=True, exist_ok=True)
+          models_path.write_text('''package com.tvchart.btc.model
+
+data class Candle(
+    val t: Long,
+    val o: Double,
+    val h: Double,
+    val l: Double,
+    val c: Double,
+    val v: Double
+)
+
+data class OptionRow(
+    val strike: Double,
+    val callSymbol: String = "",
+    val callLtp: Double = 0.0,
+    val callBid: Double = 0.0,
+    val callAsk: Double = 0.0,
+    val putSymbol: String = "",
+    val putLtp: Double = 0.0,
+    val putBid: Double = 0.0,
+    val putAsk: Double = 0.0
+)
+
+data class FeedConfig(
+    val name: String = "Delta Exchange India (Public)",
+    val restBaseUrl: String = "https://api.india.delta.exchange",
+    val wsUrl: String = "wss://socket.india.delta.exchange",
+    val symbol: String = "BTCUSD",
+    val interval: String = "5"
+)
+
+data class IndicatorSettings(
+    val ema: Boolean = true,
+    val hma: Boolean = true,
+    val vwap: Boolean = true,
+    val vp: Boolean = true,
+    val rsi: Boolean = true,
+    val stochRsi: Boolean = false,
+    val macd: Boolean = true
+)
+
+data class IndicatorParams(
+    val emaLen: Int = 20,
+    val hmaLen: Int = 21,
+    val rsiLen: Int = 14,
+    val rsiSmaLen: Int = 14,
+    val stochLen: Int = 14,
+    val stochK: Int = 3,
+    val stochD: Int = 3,
+    val macdFast: Int = 12,
+    val macdSlow: Int = 26,
+    val macdSig: Int = 9
+)
+''', encoding="utf-8")
+
+          # 2. FeedConfigStore.kt
+          store_path = root / "app/src/main/java/com/tvchart/btc/data/FeedConfigStore.kt"
+          store_path.parent.mkdir(parents=True, exist_ok=True)
+          store_path.write_text('''package com.tvchart.btc.data
+
+import android.content.Context
+import com.tvchart.btc.model.FeedConfig
+import com.tvchart.btc.model.IndicatorParams
+
+class FeedConfigStore(context: Context) {
+    private val prefs = context.getSharedPreferences("tv_chart_feed_prefs", Context.MODE_PRIVATE)
+
+    fun load(): FeedConfig {
+        return FeedConfig(
+            name = prefs.getString("name", "Delta Exchange India (Public)") ?: "Delta Exchange India (Public)",
+            restBaseUrl = prefs.getString("restBaseUrl", "https://api.india.delta.exchange") ?: "https://api.india.delta.exchange",
+            wsUrl = prefs.getString("wsUrl", "wss://socket.india.delta.exchange") ?: "wss://socket.india.delta.exchange",
+            symbol = prefs.getString("symbol", "BTCUSD") ?: "BTCUSD",
+            interval = prefs.getString("interval", "5") ?: "5"
+        )
+    }
+
+    fun save(config: FeedConfig) {
+        prefs.edit()
+            .putString("name", config.name.trim())
+            .putString("restBaseUrl", config.restBaseUrl.trim().trimEnd('/'))
+            .putString("wsUrl", config.wsUrl.trim())
+            .putString("symbol", config.symbol.trim().uppercase())
+            .putString("interval", config.interval.trim())
+            .apply()
+    }
+
+    fun loadParams(): IndicatorParams {
+        return IndicatorParams(
+            emaLen = prefs.getInt("emaLen", 20),
+            hmaLen = prefs.getInt("hmaLen", 21),
+            rsiLen = prefs.getInt("rsiLen", 14),
+            rsiSmaLen = prefs.getInt("rsiSmaLen", 14),
+            stochLen = prefs.getInt("stochLen", 14),
+            stochK = prefs.getInt("stochK", 3),
+            stochD = prefs.getInt("stochD", 3),
+            macdFast = prefs.getInt("macdFast", 12),
+            macdSlow = prefs.getInt("macdSlow", 26),
+            macdSig = prefs.getInt("macdSig", 9)
+        )
+    }
+
+    fun saveParams(params: IndicatorParams) {
+        prefs.edit()
+            .putInt("emaLen", params.emaLen.coerceIn(1, 500))
+            .putInt("hmaLen", params.hmaLen.coerceIn(2, 500))
+            .putInt("rsiLen", params.rsiLen.coerceIn(1, 200))
+            .putInt("rsiSmaLen", params.rsiSmaLen.coerceIn(1, 200))
+            .putInt("stochLen", params.stochLen.coerceIn(1, 200))
+            .putInt("stochK", params.stochK.coerceIn(1, 50))
+            .putInt("stochD", params.stochD.coerceIn(1, 50))
+            .putInt("macdFast", params.macdFast.coerceIn(1, 200))
+            .putInt("macdSlow", params.macdSlow.coerceIn(1, 300))
+            .putInt("macdSig", params.macdSig.coerceIn(1, 200))
+            .apply()
+    }
+}
+''', encoding="utf-8")
+
+          # 3. tv_chart.html (ensure setParams + resize)
+          html_path = root / "app/src/main/assets/tv_chart.html"
           if html_path.exists():
               htxt = html_path.read_text(encoding="utf-8")
               if "setParams:" not in htxt:
                   htxt = htxt.replace(
-                      "setIndicators: function(ind) {\n      state.indicators = Object.assign({}, state.indicators, ind || {});\n      render();\n    }",
-                      "setIndicators: function(ind) {\n      state.indicators = Object.assign({}, state.indicators, ind || {});\n      render();\n    },\n    setParams: function(params) {\n      state.params = Object.assign({}, state.params, params || {});\n      render();\n    }"
+                      "setIndicators: function(ind) {",
+                      "setParams: function(params) {\n      state.params = Object.assign({}, state.params, params || {});\n      render();\n    },\n    setIndicators: function(ind) {"
                   )
-                  html_path.write_text(htxt, encoding="utf-8")
-                  print("Patched tv_chart.html")
+              if "ResizeObserver" not in htxt:
+                  htxt = htxt.replace(
+                      "window.addEventListener('resize', resize);",
+                      "window.addEventListener('resize', resize);\n  if (window.ResizeObserver) { new ResizeObserver(resize).observe(canvas.parentElement); }\n  setTimeout(resize, 200);"
+                  )
+              html_path.write_text(htxt, encoding="utf-8")
+
+          # 4. MainAppScreen.kt
+          main_path = root / "app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt"
+          main_path.parent.mkdir(parents=True, exist_ok=True)
+          main_path.write_text('''package com.tvchart.btc.ui
+
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.tvchart.btc.data.DeltaLiveFeedManager
+import com.tvchart.btc.data.FeedConfigStore
+import com.tvchart.btc.model.Candle
+import com.tvchart.btc.model.FeedConfig
+import com.tvchart.btc.model.IndicatorParams
+import com.tvchart.btc.model.IndicatorSettings
+import com.tvchart.btc.model.OptionRow
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+
+private val BgDark = Color(0xFF0D1117)
+private val SurfaceDark = Color(0xFF161B22)
+private val AccentBlue = Color(0xFF58A6FF)
+private val UpGreen = Color(0xFF26A69A)
+private val DnRed = Color(0xFFEF5350)
+private val AtmBg = Color(0xFF1F2A3A)
+
+private val TIMEFRAMES = listOf(
+    "1", "2", "3", "5", "10", "15", "30", "45",
+    "60", "120", "180", "240", "D", "W", "M"
+)
+
+private fun buildFallbackCandles(basePrice: Double): List<Candle> {
+    val start = (System.currentTimeMillis() / 1000L) - (120L * 300L)
+    var price = if (basePrice > 0) basePrice else 90000.0
+    val list = mutableListOf<Candle>()
+    for (i in 0 until 120) {
+        val wave = kotlin.math.sin(i * 0.18) * (price * 0.004)
+        val o = price
+        val c = (price + wave).coerceAtLeast(100.0)
+        val h = maxOf(o, c) * 1.002
+        val l = minOf(o, c) * 0.998
+        list.add(Candle(start + i * 300L, o, h, l, c, 10.0 + (i % 7)))
+        price = c
+    }
+    return list
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun MainAppScreen(initialSymbol: String?, initialTf: String?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { FeedConfigStore(context) }
+    val feedManager = remember { DeltaLiveFeedManager() }
+
+    var config by remember {
+        mutableStateOf(
+            store.load().let { base ->
+                base.copy(
+                    symbol = initialSymbol?.takeIf { it.isNotBlank() }?.uppercase() ?: base.symbol,
+                    interval = initialTf?.takeIf { it.isNotBlank() } ?: base.interval
+                )
+            }
+        )
+    }
+
+    var params by remember { mutableStateOf(store.loadParams()) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var statusText by remember { mutableStateOf("Idle") }
+    var lastPrice by remember { mutableDoubleStateOf(0.0) }
+    var lastCandle by remember { mutableStateOf<Candle?>(null) }
+    var indicators by remember { mutableStateOf(IndicatorSettings()) }
+    var optionChain by remember { mutableStateOf<List<OptionRow>>(emptyList()) }
+    var loadingChain by remember { mutableStateOf(false) }
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pageReady by remember { mutableStateOf(false) }
+
+    fun pushIndicators(wv: WebView?, ind: IndicatorSettings) {
+        val obj = JSONObject().apply {
+            put("ema", ind.ema); put("hma", ind.hma); put("vwap", ind.vwap)
+            put("vp", ind.vp); put("rsi", ind.rsi); put("stochRsi", ind.stochRsi); put("macd", ind.macd)
+        }
+        wv?.post { wv.evaluateJavascript("window.ChartBridge && window.ChartBridge.setIndicators($obj);", null) }
+    }
+
+    fun pushParams(wv: WebView?, p: IndicatorParams) {
+        val obj = JSONObject().apply {
+            put("emaLen", p.emaLen); put("hmaLen", p.hmaLen); put("rsiLen", p.rsiLen)
+            put("rsiSmaLen", p.rsiSmaLen); put("stochLen", p.stochLen); put("stochK", p.stochK)
+            put("stochD", p.stochD); put("macdFast", p.macdFast); put("macdSlow", p.macdSlow); put("macdSig", p.macdSig)
+        }
+        wv?.post { wv.evaluateJavascript("window.ChartBridge && window.ChartBridge.setParams($obj);", null) }
+    }
+
+    fun pushCandlesToWebView(wv: WebView?, candles: List<Candle>) {
+        if (candles.isEmpty()) return
+        val arr = JSONArray()
+        for (c in candles) {
+            arr.put(JSONObject().apply {
+                put("t", c.t); put("o", c.o); put("h", c.h); put("l", c.l); put("c", c.c); put("v", c.v)
+            })
+        }
+        wv?.post { wv.evaluateJavascript("window.ChartBridge && window.ChartBridge.setCandles($arr);", null) }
+    }
+
+    fun loadChartAndFeed(activeCfg: FeedConfig) {
+        scope.launch {
+            statusText = "Loading candles..."
+            val safeSym = activeCfg.symbol.replace("'", "")
+            val safeTf = activeCfg.interval.replace("'", "")
+            webViewRef?.post {
+                webViewRef?.evaluateJavascript("window.ChartBridge && window.ChartBridge.setMeta('$safeSym', '$safeTf');", null)
+            }
+            val fetched = feedManager.fetchCandles(activeCfg, activeCfg.interval)
+            val candles = if (fetched.isNotEmpty()) fetched else buildFallbackCandles(lastPrice)
+            lastCandle = candles.last()
+            if (fetched.isNotEmpty()) lastPrice = candles.last().c else statusText = "Fallback/Offline"
+            pushCandlesToWebView(webViewRef, candles)
+            pushIndicators(webViewRef, indicators)
+            pushParams(webViewRef, params)
+
+            feedManager.startTickerWebSocket(
+                config = activeCfg,
+                onPrice = { price, ts ->
+                    lastPrice = price
+                    val cur = lastCandle
+                    val updated = if (cur != null) cur.copy(h = maxOf(cur.h, price), l = minOf(cur.l, price), c = price)
+                    else Candle(ts, price, price, price, price, 1.0)
+                    lastCandle = updated
+                    val obj = JSONObject().apply {
+                        put("t", updated.t); put("o", updated.o); put("h", updated.h)
+                        put("l", updated.l); put("c", updated.c); put("v", updated.v)
+                    }
+                    webViewRef?.post { webViewRef?.evaluateJavascript("window.ChartBridge && window.ChartBridge.updateCandle($obj);", null) }
+                },
+                onStatus = { st -> statusText = st }
+            )
+        }
+    }
+
+    LaunchedEffect(config.symbol, config.interval, config.wsUrl, config.restBaseUrl, pageReady) {
+        if (pageReady && selectedTab == 0) loadChartAndFeed(config)
+    }
+    DisposableEffect(Unit) { onDispose { feedManager.stopWebSocket() } }
+
+    Column(modifier = Modifier.fillMaxSize().background(BgDark)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(SurfaceDark).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(config.symbol, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Feed: $statusText • TF: ${config.interval}", color = Color(0xFF8B949E), fontSize = 11.sp)
+            }
+            Text(if (lastPrice > 0) String.format("$%.1f", lastPrice) else "--", color = UpGreen, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth().background(Color(0xFF11161D)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Chart", "Option Chain", "Settings").forEachIndexed { idx, title ->
+                val selected = selectedTab == idx
+                Box(
+                    modifier = Modifier.weight(1f).background(if (selected) AccentBlue else SurfaceDark, RoundedCornerShape(6.dp))
+                        .clickable {
+                            selectedTab = idx
+                            if (idx == 1) {
+                                scope.launch {
+                                    loadingChain = true
+                                    optionChain = feedManager.fetchBtcOptionChain(config, lastPrice)
+                                    loadingChain = false
+                                }
+                            }
+                        }.padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text(title, color = if (selected) Color.Black else Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
+            }
+        }
+
+        when (selectedTab) {
+            0 -> {
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(SurfaceDark).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TIMEFRAMES.forEach { tf ->
+                        val active = config.interval == tf || config.interval == "${tf}m"
+                        Box(
+                            modifier = Modifier.background(if (active) AccentBlue else Color(0xFF21262D), RoundedCornerShape(4.dp))
+                                .clickable { config = config.copy(interval = tf); store.save(config) }.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text(tf, color = if (active) Color.Black else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(Color(0xFF0F141A)).padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IndChip("EMA(${params.emaLen})", indicators.ema) { indicators = indicators.copy(ema = !indicators.ema); pushIndicators(webViewRef, indicators) }
+                    IndChip("HMA(${params.hmaLen})", indicators.hma) { indicators = indicators.copy(hma = !indicators.hma); pushIndicators(webViewRef, indicators) }
+                    IndChip("VWAP", indicators.vwap) { indicators = indicators.copy(vwap = !indicators.vwap); pushIndicators(webViewRef, indicators) }
+                    IndChip("VP", indicators.vp) { indicators = indicators.copy(vp = !indicators.vp); pushIndicators(webViewRef, indicators) }
+                    IndChip("RSI(${params.rsiLen})", indicators.rsi) { indicators = indicators.copy(rsi = !indicators.rsi); pushIndicators(webViewRef, indicators) }
+                    IndChip("StochRSI", indicators.stochRsi) { indicators = indicators.copy(stochRsi = !indicators.stochRsi); pushIndicators(webViewRef, indicators) }
+                    IndChip("MACD", indicators.macd) { indicators = indicators.copy(macd = !indicators.macd); pushIndicators(webViewRef, indicators) }
+                }
+                AndroidView(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(AndroidColor.parseColor("#0D1117"))
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.allowFileAccess = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    pageReady = true
+                                    pushIndicators(view, indicators)
+                                    pushParams(view, params)
+                                }
+                            }
+                            loadUrl("file:///android_asset/tv_chart.html")
+                            webViewRef = this
+                        }
+                    },
+                    update = { wv -> webViewRef = wv }
+                )
+            }
+            1 -> {
+                val atmIndex = remember(optionChain, lastPrice) {
+                    if (optionChain.isEmpty() || lastPrice <= 0.0) -1
+                    else optionChain.indices.minByOrNull { abs(optionChain[it].strike - lastPrice) } ?: -1
+                }
+                val listState = rememberLazyListState()
+                LaunchedEffect(atmIndex, optionChain.size) {
+                    if (atmIndex >= 0) listState.scrollToItem((atmIndex - 5).coerceAtLeast(0))
+                }
+                Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (lastPrice > 0) "BTC ATM ~ ${String.format("%.0f", lastPrice)}" else "BTC Options", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Button(onClick = { scope.launch { loadingChain = true; optionChain = feedManager.fetchBtcOptionChain(config, lastPrice); loadingChain = false } }) { Text("Refresh", fontSize = 12.sp) }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().background(SurfaceDark).padding(vertical = 8.dp, horizontal = 4.dp)) {
+                        Text("CALL (Mark)", color = UpGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                        Text("STRIKE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                        Text("PUT (Mark)", color = DnRed, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                    }
+                    if (loadingChain) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentBlue) }
+                    } else if (optionChain.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Option chain load karne ke liye internet on rakhein aur Refresh dabayein.", color = Color(0xFF8B949E), fontSize = 12.sp, textAlign = TextAlign.Center)
+                        }
+                    } else {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(optionChain, key = { idx, row -> "${row.strike}_$idx" }) { idx, row ->
+                                val isAtm = idx == atmIndex
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().background(if (isAtm) AtmBg else Color.Transparent)
+                                        .then(if (isAtm) Modifier.border(1.dp, AccentBlue, RoundedCornerShape(4.dp)) else Modifier)
+                                        .padding(vertical = 9.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(if (row.callLtp > 0) String.format("%.1f", row.callLtp) else "-", color = UpGreen, fontSize = 12.sp, textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1f).clickable(enabled = row.callSymbol.isNotEmpty()) { config = config.copy(symbol = row.callSymbol); store.save(config); selectedTab = 0 })
+                                    Text(if (isAtm) "ATM ${String.format("%.0f", row.strike)}" else String.format("%.0f", row.strike), color = if (isAtm) AccentBlue else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                    Text(if (row.putLtp > 0) String.format("%.1f", row.putLtp) else "-", color = DnRed, fontSize = 12.sp, textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1f).clickable(enabled = row.putSymbol.isNotEmpty()) { config = config.copy(symbol = row.putSymbol); store.save(config); selectedTab = 0 })
+                                }
+                                HorizontalDivider(color = Color(0xFF21262D))
+                            }
+                        }
+                    }
+                }
+            }
+            2 -> {
+                var restUrl by remember(config) { mutableStateOf(config.restBaseUrl) }
+                var wsUrl by remember(config) { mutableStateOf(config.wsUrl) }
+                var symbol by remember(config) { mutableStateOf(config.symbol) }
+                var emaLen by remember(params) { mutableStateOf(params.emaLen.toString()) }
+                var hmaLen by remember(params) { mutableStateOf(params.hmaLen.toString()) }
+                var rsiLen by remember(params) { mutableStateOf(params.rsiLen.toString()) }
+                var rsiSmaLen by remember(params) { mutableStateOf(params.rsiSmaLen.toString()) }
+                var stochLen by remember(params) { mutableStateOf(params.stochLen.toString()) }
+                var stochK by remember(params) { mutableStateOf(params.stochK.toString()) }
+                var stochD by remember(params) { mutableStateOf(params.stochD.toString()) }
+                var macdFast by remember(params) { mutableStateOf(params.macdFast.toString()) }
+                var macdSlow by remember(params) { mutableStateOf(params.macdSlow.toString()) }
+                var macdSig by remember(params) { mutableStateOf(params.macdSig.toString()) }
+                var savedMsg by remember { mutableStateOf("") }
+
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Live Feed Settings", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    OutlinedTextField(value = restUrl, onValueChange = { restUrl = it }, label = { Text("REST Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wsUrl, onValueChange = { wsUrl = it }, label = { Text("WebSocket URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = symbol, onValueChange = { symbol = it }, label = { Text("Symbol") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    HorizontalDivider(color = Color(0xFF30363D))
+                    Text("Indicator Default Values", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumField("EMA Len", emaLen, { emaLen = it }, Modifier.weight(1f))
+                        NumField("HMA Len", hmaLen, { hmaLen = it }, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumField("RSI Len", rsiLen, { rsiLen = it }, Modifier.weight(1f))
+                        NumField("RSI SMA", rsiSmaLen, { rsiSmaLen = it }, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumField("Stoch Len", stochLen, { stochLen = it }, Modifier.weight(1f))
+                        NumField("Stoch K", stochK, { stochK = it }, Modifier.weight(1f))
+                        NumField("Stoch D", stochD, { stochD = it }, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumField("MACD Fast", macdFast, { macdFast = it }, Modifier.weight(1f))
+                        NumField("MACD Slow", macdSlow, { macdSlow = it }, Modifier.weight(1f))
+                        NumField("MACD Sig", macdSig, { macdSig = it }, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val updatedCfg = config.copy(restBaseUrl = restUrl.trim(), wsUrl = wsUrl.trim(), symbol = symbol.trim().uppercase())
+                                val updatedParams = IndicatorParams(
+                                    emaLen = emaLen.toIntOrNull() ?: 20, hmaLen = hmaLen.toIntOrNull() ?: 21,
+                                    rsiLen = rsiLen.toIntOrNull() ?: 14, rsiSmaLen = rsiSmaLen.toIntOrNull() ?: 14,
+                                    stochLen = stochLen.toIntOrNull() ?: 14, stochK = stochK.toIntOrNull() ?: 3, stochD = stochD.toIntOrNull() ?: 3,
+                                    macdFast = macdFast.toIntOrNull() ?: 12, macdSlow = macdSlow.toIntOrNull() ?: 26, macdSig = macdSig.toIntOrNull() ?: 9
+                                )
+                                config = updatedCfg; params = updatedParams
+                                store.save(updatedCfg); store.saveParams(updatedParams)
+                                pushParams(webViewRef, updatedParams)
+                                savedMsg = "Saved & Applied!"
+                                selectedTab = 0
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save & Apply") }
+                        OutlinedButton(onClick = {
+                            restUrl = "https://api.india.delta.exchange"; wsUrl = "wss://socket.india.delta.exchange"; symbol = "BTCUSD"
+                            emaLen = "20"; hmaLen = "21"; rsiLen = "14"; rsiSmaLen = "14"
+                            stochLen = "14"; stochK = "3"; stochD = "3"; macdFast = "12"; macdSlow = "26"; macdSig = "9"
+                        }) { Text("Reset") }
+                    }
+                    if (savedMsg.isNotEmpty()) Text(savedMsg, color = UpGreen, fontSize = 12.sp)
+                    Text("Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5", color = Color(0xFF8B949E), fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumField(label: String, value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    OutlinedTextField(value = value, onValueChange = { s -> onValueChange(s.filter { it.isDigit() }) }, label = { Text(label, fontSize = 10.sp) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = modifier)
+}
+
+@Composable
+private fun IndChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(modifier = Modifier.background(if (active) Color(0xFF1F6FEB) else Color(0xFF21262D), RoundedCornerShape(12.dp)).clickable { onClick() }.padding(horizontal = 9.dp, vertical = 4.dp)) {
+        Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+''', encoding="utf-8")
+          print("All fixes applied successfully.")
           EOF
 
       - name: Set up JDK 17
