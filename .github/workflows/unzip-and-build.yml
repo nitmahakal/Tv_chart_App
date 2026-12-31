@@ -14,7 +14,7 @@ jobs:
 
       - name: Unzip project archive
         run: |
-          unzip -o tv-chart-btc-app.zip -d extracted
+          unzip -o tv-chart-btc-app(1).zip -d extracted
           ls -la extracted
 
       - name: Set up JDK 17
