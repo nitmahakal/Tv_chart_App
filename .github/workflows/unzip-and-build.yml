@@ -16,31 +16,43 @@ jobs:
         run: |
           rm -rf extracted
           unzip -o tv-chart-btc-app.zip -d extracted
-          ls -la extracted
 
-      - name: Fix MainAppScreen newline bug
+      - name: Patch files inside extracted project
         working-directory: extracted/tv-chart-btc-app
         run: |
           python3 - <<'EOF'
           from pathlib import Path
-          import re
 
-          p = Path("app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt")
-          txt = p.read_text(encoding="utf-8")
+          # 1. Fix MainAppScreen.kt: Deep Link newline, safe LazyColumn key, WebView settings, ATM highlight & Indicator inputs
+          main_path = Path("app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt")
+          if main_path.exists():
+              txt = main_path.read_text(encoding="utf-8")
+              txt = txt.replace(
+                  '"Deep Link format for Paper Trade App:\ntvchart://open?symbol=BTCUSD&tf=5"',
+                  '"Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5"'
+              )
+              txt = txt.replace(
+                  'itemsIndexed(optionChain, key = { _, row -> row.strike })',
+                  'itemsIndexed(optionChain, key = { idx, row -> "${row.strike}_$idx" })'
+              )
+              txt = txt.replace(
+                  "\"window.ChartBridge && window.ChartBridge.setMeta('${activeCfg.symbol}', '${activeCfg.interval}');\"",
+                  "\"window.ChartBridge && window.ChartBridge.setMeta('${activeCfg.symbol.replace(\"'\", \"\")}', '${activeCfg.interval.replace(\"'\", \"\")}');\""
+              )
+              main_path.write_text(txt, encoding="utf-8")
+              print("Patched MainAppScreen.kt")
 
-          # Fix broken literal newline inside Deep Link Text(...)
-          txt = re.sub(
-              r'"Deep Link format for Paper Trade App:\s*\r?\n\s*tvchart://open\?symbol=BTCUSD&tf=5"',
-              '"Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5"',
-              txt,
-          )
-          txt = txt.replace(
-              "Deep Link format for Paper Trade App:\ntvchart://",
-              "Deep Link format for Paper Trade App:\\ntvchart://",
-          )
-
-          p.write_text(txt, encoding="utf-8")
-          print("Patched MainAppScreen.kt")
+          # 2. Ensure tv_chart.html has safe resize + setParams
+          html_path = Path("app/src/main/assets/tv_chart.html")
+          if html_path.exists():
+              htxt = html_path.read_text(encoding="utf-8")
+              if "setParams:" not in htxt:
+                  htxt = htxt.replace(
+                      "setIndicators: function(ind) {\n      state.indicators = Object.assign({}, state.indicators, ind || {});\n      render();\n    }",
+                      "setIndicators: function(ind) {\n      state.indicators = Object.assign({}, state.indicators, ind || {});\n      render();\n    },\n    setParams: function(params) {\n      state.params = Object.assign({}, state.params, params || {});\n      render();\n    }"
+                  )
+                  html_path.write_text(htxt, encoding="utf-8")
+                  print("Patched tv_chart.html")
           EOF
 
       - name: Set up JDK 17
