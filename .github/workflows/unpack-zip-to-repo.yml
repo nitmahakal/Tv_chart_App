@@ -17,71 +17,20 @@ jobs:
 
       - name: Unpack zip into repo folders
         run: |
-          set -euo pipefail
           rm -rf _tmp_zip
           mkdir -p _tmp_zip
           unzip -o tv-chart-btc-app.zip -d _tmp_zip
           if [ -d "_tmp_zip/tv-chart-btc-app/app" ]; then
             cp -r _tmp_zip/tv-chart-btc-app/. .
           else
-            SRC=$(find _tmp_zip -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
-            test -n "$SRC"
-            cp -r "$(dirname "$SRC")"/. .
+            cp -r _tmp_zip/. .
           fi
           rm -rf _tmp_zip
 
-      - name: Restore clean tv_chart.html via Python heredoc
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64, pathlib
-          b64 = (
-              "PCFET0NUWVBFIEhUTUw+PGh0bWw+PGhlYWQ+PG1ldGEgY2hhcnNldD0idXRmLTgiLz4"
-              "8bWV0YSBuYW1lPSJ2aWV3cG9ydCIgY29udGVudD0id2lkdGg9ZGV2aWNlLXdpZHRoLGluaXRpYWwtc2NhbGU9MSIvPg"
-              "xzdHlsZT5odG1sLGJvZHksI2FwcCxjYW52YXN7bWFyZ2luOjA7cGFkZGluZzowO3dpZHRoOjEwMCU7aGVpZ2h0OjEwMCU7YmFja2dyb3VuZDojMEQxMTE3O2Rpc3BsYXk6YmxvY2s7fTwvc3R5bGU+"
-              "PC9oZWFkPjxhb2R5Pg=="
-          )
-          p = pathlib.Path("app/src/main/assets/tv_chart.html")
-          p.parent.mkdir(parents=True, exist_ok=True)
-          html = """<!DOCTYPE html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-          <style>*{box-sizing:border-box;margin:0;padding:0}html,body,#app{width:100%;height:100%;background:#0D1117;color:#E6EDF3;font-family:sans-serif;overflow:hidden}
-          #app{display:flex;flex-direction:column}#hud{padding:6px 8px;background:#161B22;font-size:11px;display:flex;gap:8px;flex-wrap:wrap}
-          #wrap{flex:1;min-height:280px;position:relative}canvas{width:100%;height:100%;display:block;touch-action:none}</style></head>
-          <body><div id="app"><div id="hud"><b id="sym" style="color:#58A6FF">BTCUSD</b><span id="tf">5</span><span id="ohlc"></span></div>
-          <div id="wrap"><canvas id="c"></canvas></div></div><script>(function(){
-          const cv=document.getElementById("c"),wr=document.getElementById("wrap"),ctx=cv.getContext("2d");
-          let sym="BTCUSD",tf="5",off=0,cs=[];
-          const now=Math.floor(Date.now()/1e3);let p=93500;
-          for(let i=0;i<140;i++){const o=p,c=Math.max(100,p+Math.sin(i*.16)*p*.004);cs.push({t:now-(140-i)*300,o,h:Math.max(o,c)*1.002,l:Math.min(o,c)*.998,c,v:12+(i%15)*2});p=c;}
-          function ema(a,n){const o=Array(a.length).fill(null);if(a.length<n)return o;const k=2/(n+1);let s=0;for(let i=0;i<n;i++)s+=a[i];o[n-1]=s/n;for(let i=n;i<a.length;i++)o[i]=a[i]*k+o[i-1]*(1-k);return o;}
-          function draw(){const r=wr.getBoundingClientRect(),W=Math.max(240,r.width||window.innerWidth||360),H=Math.max(280,r.height||(window.innerHeight-60)||460),dpr=Math.min(devicePixelRatio||1,3);
-          cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle="#0D1117";ctx.fillRect(0,0,W,H);
-          const ax=62,pw=Math.max(60,W-ax),step=9,cnt=Math.max(12,Math.floor(pw/step)),end=Math.max(1,cs.length-off),start=Math.max(0,end-cnt),vis=cs.slice(start,end);
-          let mn=1e18,mx=-1e18;for(const x of vis){if(x.l<mn)mn=x.l;if(x.h>mx)mx=x.h;}if(!isFinite(mn)||mn===mx){mn=9e4;mx=95e3;}
-          const pad=(mx-mn)*.08;mn-=pad;mx+=pad;const y=v=>10+(H-20)*(1-(v-mn)/(mx-mn)),x=i=>(i-start)*step+3.5;
-          ctx.strokeStyle="#1F242C";ctx.font="10px sans-serif";ctx.fillStyle="#8B949E";
-          for(let g=0;g<=4;g++){const v=mn+(mx-mn)*g/4,yy=y(v);ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(pw,yy);ctx.stroke();ctx.fillText(v.toFixed(1),pw+4,yy+3);}
-          for(let i=start;i<end;i++){const k=cs[i],cx=x(i),col=k.c>=k.o?"#26A69A":"#EF5350";ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(cx,y(k.h));ctx.lineTo(cx,y(k.l));ctx.stroke();const yO=y(k.o),yC=y(k.c);ctx.fillRect(cx-3.5,Math.min(yO,yC),7,Math.max(1.5,Math.abs(yO-yC)));}
-          const e20=ema(cs.map(k=>k.c),20);ctx.strokeStyle="#F0B90B";ctx.lineWidth=1.5;ctx.beginPath();let on=0;for(let i=start;i<end;i++){if(e20[i]==null){on=0;continue;}const xx=x(i),yy=y(e20[i]);if(!on){ctx.moveTo(xx,yy);on=1;}else ctx.lineTo(xx,yy);}ctx.stroke();
-          const l=cs[cs.length-1],ly=y(l.c);ctx.fillStyle=l.c>=l.o?"#26A69A":"#EF5350";ctx.fillRect(pw,ly-8,ax,16);ctx.fillStyle="#FFF";ctx.fillText(l.c.toFixed(1),pw+4,ly+3);
-          document.getElementById("sym").textContent=sym;document.getElementById("tf").textContent=tf;
-          document.getElementById("ohlc").textContent="O "+l.o.toFixed(1)+" H "+l.h.toFixed(1)+" L "+l.l.toFixed(1)+" C "+l.c.toFixed(1);}
-          let dr=0,lx=0;cv.addEventListener("touchstart",e=>{if(e.touches.length===1){dr=1;lx=e.touches[0].clientX;}},{passive:true});
-          cv.addEventListener("touchmove",e=>{if(dr&&e.touches.length===1){const dx=e.touches[0].clientX-lx;lx=e.touches[0].clientX;off=Math.max(0,Math.min(cs.length-15,off+Math.round(dx/8)));draw();}},{passive:true});
-          cv.addEventListener("touchend",()=>dr=0);window.addEventListener("resize",draw);
-          if(window.ResizeObserver)new ResizeObserver(draw).observe(wr);
-          window.ChartBridge={setMeta(s,t){sym=s||"BTCUSD";tf=t||"5";draw();},setCandles(a){if(Array.isArray(a)&&a.length){cs=a;off=0;draw();}},updateCandle(k){if(!k)return;if(cs.length&&cs[cs.length-1].t===k.t)cs[cs.length-1]=k;else{cs.push(k);if(cs.length>600)cs.shift();}draw();},setIndicators(){draw();},setParams(){draw();}};
-          draw();setTimeout(draw,150);setTimeout(draw,500);})();</script></body></html>"""
-          p.write_text(html, encoding="utf-8")
-          PY
-
       - name: Commit unpacked folders to repo
         run: |
-          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if ! git diff --staged --quiet; then
-            git commit -m "Unpack zip into repository folders"
-            git push
-          fi
+          git commit -m "Unpack zip into repository folders" || echo "No changes"
+          git push
