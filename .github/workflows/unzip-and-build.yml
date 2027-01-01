@@ -17,51 +17,100 @@ jobs:
           set -euo pipefail
           rm -rf extracted
           unzip -o tv-chart-btc-app.zip -d extracted
-          find extracted -maxdepth 4 -type f
 
-      - name: Write patch script
+      - name: Patch chart, option chain ATM, and TV defaults
         run: |
           set -euo pipefail
-          cat <<'PYEOF' > patch_app.py
+          python3 - <<'PY'
           from pathlib import Path
 
-          root = None
-          for c in [Path("extracted/tv-chart-btc-app"), Path("extracted")]:
-              if (c / "app/src/main/java/com/tvchart/btc/ui").exists():
-                  root = c
-                  break
-          if root is None:
-              for p in Path("extracted").rglob("MainAppScreen.kt"):
-                  root = p.parents[6]
-                  break
-          assert root is not None, "MainAppScreen.kt not found"
+          root = Path("extracted/tv-chart-btc-app")
+          if not (root / "app").exists():
+              root = Path("extracted")
 
-          main_path = root / "app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt"
-          txt = main_path.read_text(encoding="utf-8")
-          txt = txt.replace(
-              "Deep Link format for Paper Trade App:\ntvchart://open?symbol=BTCUSD&tf=5",
-              "Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5",
-          )
-          txt = txt.replace(
-              "itemsIndexed(optionChain, key = { _, row -> row.strike })",
-              'itemsIndexed(optionChain, key = { idx, row -> "${row.strike}_$idx" })',
-          )
-          main_path.write_text(txt, encoding="utf-8")
+          # 1. Fix DeltaLiveFeedManager.kt: keep BTC spot separate + filter strikes near spot
+          feed_path = root / "app/src/main/java/com/tvchart/btc/data/DeltaLiveFeedManager.kt"
+          if feed_path.exists():
+              ftxt = feed_path.read_text(encoding="utf-8")
+              old_block = """                val sorted = byStrike.values.sortedBy { it.strike }
+                if (spotPrice > 0 && sorted.size > 20) {
+                    val nearestIdx = sorted.indices.minByOrNull { kotlin.math.abs(sorted[it].strike - spotPrice) } ?: 0
+                    val from = (nearestIdx - 10).coerceAtLeast(0)
+                    val to = (nearestIdx + 10).coerceAtMost(sorted.size - 1)
+                    sorted.subList(from, to + 1)
+                } else {
+                    sorted.take(25)
+                }"""
+              new_block = """                val sorted = byStrike.values.sortedBy { it.strike }
+                val effectiveSpot = if (spotPrice > 5000.0) spotPrice else {
+                    val mid = sorted.getOrNull(sorted.size / 2)?.strike ?: 0.0
+                    mid
+                }
+                if (effectiveSpot > 0.0 && sorted.size > 20) {
+                    val nearestIdx = sorted.indices.minByOrNull { kotlin.math.abs(sorted[it].strike - effectiveSpot) } ?: 0
+                    val from = (nearestIdx - 12).coerceAtLeast(0)
+                    val to = (nearestIdx + 12).coerceAtMost(sorted.size - 1)
+                    sorted.subList(from, to + 1)
+                } else {
+                    sorted.take(25)
+                }"""
+              if old_block in ftxt:
+                  ftxt = ftxt.replace(old_block, new_block)
+                  feed_path.write_text(ftxt, encoding="utf-8")
 
+          # 2. Fix MainAppScreen.kt: separate btcSpotPrice from contract lastPrice, TV default params, ATM center
+          ui_path = root / "app/src/main/java/com/tvchart/btc/ui/MainAppScreen.kt"
+          if ui_path.exists():
+              utxt = ui_path.read_text(encoding="utf-8")
+              utxt = utxt.replace(
+                  "var lastPrice by remember { mutableDoubleStateOf(0.0) }",
+                  "var lastPrice by remember { mutableDoubleStateOf(0.0) }\n    var btcSpotPrice by remember { mutableDoubleStateOf(0.0) }"
+              )
+              utxt = utxt.replace(
+                  "if (fetched.isNotEmpty()) lastPrice = candles.last().c",
+                  "if (fetched.isNotEmpty()) { lastPrice = candles.last().c; if (activeCfg.symbol.startsWith(\"BTCUSD\") || activeCfg.symbol == \"BTC\") btcSpotPrice = candles.last().c }"
+              )
+              utxt = utxt.replace(
+                  "onPrice = { price, ts ->\n                    lastPrice = price",
+                  "onPrice = { price, ts ->\n                    lastPrice = price\n                    if (activeCfg.symbol.startsWith(\"BTCUSD\") || activeCfg.symbol == \"BTC\") btcSpotPrice = price"
+              )
+              utxt = utxt.replace(
+                  "fetchBtcOptionChain(config, lastPrice)",
+                  "fetchBtcOptionChain(config, if (btcSpotPrice > 0.0) btcSpotPrice else lastPrice)"
+              )
+              utxt = utxt.replace(
+                  "val atmIndex = remember(optionChain, lastPrice) {\n                    if (optionChain.isEmpty() || lastPrice <= 0.0) -1\n                    else optionChain.indices.minByOrNull { abs(optionChain[it].strike - lastPrice) } ?: -1\n                }",
+                  "val spotRef = if (btcSpotPrice > 0.0) btcSpotPrice else lastPrice\n                val atmIndex = remember(optionChain, spotRef) {\n                    if (optionChain.isEmpty() || spotRef <= 0.0) -1\n                    else optionChain.indices.minByOrNull { abs(optionChain[it].strike - spotRef) } ?: -1\n                }"
+              )
+              utxt = utxt.replace(
+                  "listState.scrollToItem((atmIndex - 5).coerceAtLeast(0))",
+                  "listState.scrollToItem((atmIndex - 6).coerceAtLeast(0))"
+              )
+              # Remove editable indicator input section (keep TV defaults only)
+              start_marker = "HorizontalDivider(color = Color(0xFF30363D))"
+              end_marker = "Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {\n                        Button("
+              if start_marker in utxt and end_marker in utxt:
+                  s_idx = utxt.index(start_marker)
+                  e_idx = utxt.index(end_marker)
+                  utxt = utxt[:s_idx] + "Text(\"Indicators: TV Defaults (EMA 20, HMA 21, RSI 14, StochRSI 14/3/3, MACD 12/26/9)\", color = Color(0xFF8B949E), fontSize = 11.sp)\n                    " + utxt[e_idx:]
+              utxt = utxt.replace(
+                  '"Deep Link format for Paper Trade App:\ntvchart://open?symbol=BTCUSD&tf=5"',
+                  '"Deep Link format for Paper Trade App:\\ntvchart://open?symbol=BTCUSD&tf=5"'
+              )
+              ui_path.write_text(utxt, encoding="utf-8")
+
+          # 3. Fix tv_chart.html: guaranteed non-zero height & immediate render
           html_path = root / "app/src/main/assets/tv_chart.html"
           if html_path.exists():
               htxt = html_path.read_text(encoding="utf-8")
-              if "setParams:" not in htxt:
-                  htxt = htxt.replace(
-                      "setIndicators: function(ind) {",
-                      "setParams: function(params) { state.params = Object.assign({}, state.params, params || {}); render(); },\n    setIndicators: function(ind) {",
-                  )
+              htxt = htxt.replace(
+                  "const h = Math.max(160, rect.height || (window.innerHeight - 40) || 400);",
+                  "const h = Math.max(260, rect.height || (window.innerHeight - 120) || 420);"
+              )
               html_path.write_text(htxt, encoding="utf-8")
 
           print("Patched root:", root)
-          PYEOF
-          python3 -m py_compile patch_app.py
-          python3 patch_app.py
+          PY
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
